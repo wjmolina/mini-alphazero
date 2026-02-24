@@ -1,0 +1,280 @@
+<!doctype html>
+<html>
+  <head>
+    <meta charset="utf-8" />
+    <title>Connect 4</title>
+    <style>
+      * {
+        box-sizing: border-box;
+        margin: 0;
+        padding: 0;
+      }
+      body {
+        background: #09090f;
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        min-height: 100vh;
+      }
+      #board {
+        display: grid;
+        grid-template-columns: repeat(7, 11vh);
+        gap: 1.2vh;
+        background: #0d1f3c;
+        padding: 2vh;
+        border-radius: 1.5vh;
+        border: 0.4vh solid transparent;
+        transition: border-color 0.2s;
+        cursor: pointer;
+      }
+      #board.your-turn {
+        border-color: #fff;
+      }
+      .cell {
+        width: 11vh;
+        height: 11vh;
+        border-radius: 50%;
+        background: #09090f;
+        cursor: pointer;
+        transition: background 0.15s;
+      }
+      .cell.p1 {
+        background: #ff1744;
+      }
+      .cell.pm1 {
+        background: #2979ff;
+      }
+      .cell.highlight {
+        outline: 0.4vh solid #fff;
+      }
+      .cell.hover {
+        outline: 0.4vh solid #fff;
+      }
+      #wrap {
+        position: relative;
+      }
+      #controls {
+        position: absolute;
+        bottom: -64px;
+        left: 50%;
+        transform: translateX(-50%);
+      }
+      #color {
+        position: absolute;
+        left: calc(100% + 10px);
+        top: 0;
+      }
+      button,
+      #color {
+        width: 48px;
+        height: 48px;
+        border-radius: 8px;
+        border: none;
+        cursor: pointer;
+      }
+      button {
+        background: #0d1f3c;
+        color: #fff;
+        font-size: 1.8em;
+      }
+      button:hover {
+        filter: brightness(1.5);
+      }
+      #color {
+        cursor: default;
+      }
+    </style>
+  </head>
+  <body>
+    <div id="wrap">
+      <div id="board"></div>
+      <div id="controls">
+        <button onclick="reset()">&#x21BA;</button>
+        <div id="color"></div>
+      </div>
+    </div>
+    <script>
+      const API = "http://localhost:8000";
+      let board,
+        over,
+        thinking,
+        humanPlayer = -1,
+        lastMove = null,
+        winCells = null,
+        generation = 0,
+        mouseX = null,
+        mouseY = null;
+      function reset() {
+        generation++;
+        humanPlayer = -humanPlayer;
+        board = Array.from({ length: 6 }, () => Array(7).fill(0));
+        over = false;
+        thinking = false;
+        lastMove = null;
+        winCells = null;
+        document.getElementById("color").style.background =
+          humanPlayer === 1 ? "#ff1744" : "#2979ff";
+        setClass("your-turn");
+        render();
+        if (humanPlayer === -1) engineMove();
+      }
+      function setClass(cls) {
+        document.getElementById("board").className = cls || "";
+      }
+      function render() {
+        const el = document.getElementById("board");
+        const cls = el.className;
+        el.innerHTML = "";
+        el.className = cls;
+        for (let r = 0; r < 6; r++)
+          for (let c = 0; c < 7; c++) {
+            const d = document.createElement("div");
+            const isWin =
+              winCells && winCells.some(([wr, wc]) => wr === r && wc === c);
+            const isLast =
+              !winCells && lastMove && lastMove[0] === r && lastMove[1] === c;
+            d.className =
+              "cell" +
+              (board[r][c] === 1 ? " p1" : board[r][c] === -1 ? " pm1" : "") +
+              (isWin || isLast ? " highlight" : "");
+            el.appendChild(d);
+          }
+        el.onclick = (e) => {
+          const first = el.children[0].getBoundingClientRect();
+          const last = el.children[6].getBoundingClientRect();
+          const col = Math.floor(
+            ((e.clientX - first.left) / (last.right - first.left)) * 7,
+          );
+          if (col >= 0 && col <= 6) play(col);
+        };
+        el.onmousemove = (e) => {
+          mouseX = e.clientX;
+          mouseY = e.clientY;
+          refreshHover();
+        };
+        el.onmouseleave = () =>
+          el
+            .querySelectorAll(".cell.hover")
+            .forEach((c) => c.classList.remove("hover"));
+      }
+      function place(b, col, pl) {
+        for (let r = 5; r >= 0; r--)
+          if (b[r][col] === 0) {
+            b[r][col] = pl;
+            return r;
+          }
+        return -1;
+      }
+      function findWin(b, pl) {
+        const dirs = [
+          [0, 1],
+          [1, 0],
+          [1, 1],
+          [1, -1],
+        ];
+        for (let r = 0; r < 6; r++)
+          for (let c = 0; c < 7; c++) {
+            if (b[r][c] !== pl) continue;
+            for (const [dr, dc] of dirs) {
+              const cells = [[r, c]];
+              for (let k = 1; k < 4; k++) {
+                const nr = r + dr * k,
+                  nc = c + dc * k;
+                if (nr < 0 || nr >= 6 || nc < 0 || nc >= 7 || b[nr][nc] !== pl)
+                  break;
+                cells.push([nr, nc]);
+              }
+              if (cells.length === 4) return cells;
+            }
+          }
+        return null;
+      }
+      function refreshHover() {
+        const el = document.getElementById("board");
+        el.querySelectorAll(".cell.hover").forEach((c) =>
+          c.classList.remove("hover"),
+        );
+        if (over || thinking || mouseX === null) return;
+        const first = el.children[0].getBoundingClientRect();
+        const last = el.children[6].getBoundingClientRect();
+        const col = Math.floor(
+          ((mouseX - first.left) / (last.right - first.left)) * 7,
+        );
+        if (col < 0 || col > 6) return;
+        for (let row = 5; row >= 0; row--) {
+          if (board[row][col] === 0) {
+            el.children[row * 7 + col].classList.add("hover");
+            break;
+          }
+        }
+      }
+      async function engineMove() {
+        const gen = generation;
+        thinking = true;
+        setClass("");
+        document.getElementById("color").style.background =
+          humanPlayer === 1 ? "#2979ff" : "#ff1744";
+        try {
+          const res = await fetch(API + "/move", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({ board, player: -humanPlayer }),
+          });
+          const data = await res.json();
+          if (generation !== gen) return;
+          board = data.board;
+          thinking = false;
+          document.getElementById("color").style.background =
+            humanPlayer === 1 ? "#ff1744" : "#2979ff";
+          lastMove = null;
+          for (let r = 0; r < 6; r++)
+            if (board[r][data.column] !== 0) {
+              lastMove = [r, data.column];
+              break;
+            }
+          winCells = findWin(board, -humanPlayer);
+          render();
+          if (winCells) {
+            setClass("");
+            over = true;
+            return;
+          }
+          if (board[0].every((c) => c !== 0)) {
+            setClass("");
+            over = true;
+            return;
+          }
+          setClass("your-turn");
+          refreshHover();
+        } catch {
+          if (generation !== gen) return;
+          thinking = false;
+          document.getElementById("color").style.background =
+            humanPlayer === 1 ? "#ff1744" : "#2979ff";
+          const engineHasMoved = board.flat().some((x) => x === -humanPlayer);
+          if (engineHasMoved) setClass("your-turn");
+          refreshHover();
+        }
+      }
+      async function play(col) {
+        if (over || thinking || board[0][col] !== 0) return;
+        if (humanPlayer === -1 && !board.flat().some((x) => x === 1)) return;
+        lastMove = [place(board, col, humanPlayer), col];
+        winCells = findWin(board, humanPlayer);
+        render();
+        if (winCells) {
+          setClass("");
+          over = true;
+          return;
+        }
+        if (board[0].every((c) => c !== 0)) {
+          setClass("");
+          over = true;
+          return;
+        }
+        await engineMove();
+      }
+      reset();
+    </script>
+  </body>
+</html>
