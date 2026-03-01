@@ -89,43 +89,93 @@
     <div id="wrap">
       <div id="board"></div>
       <div id="controls">
-        <button onclick="reset()">&#x21BA;</button>
+        <button onclick="restart()">&#x21BA;</button>
         <div id="color"></div>
       </div>
     </div>
     <script>
-      const API = "http://localhost:8000";
-      let board,
-        over,
-        thinking,
-        humanPlayer = -1,
-        lastMove = null,
-        winCells = null,
-        generation = 0,
-        mouseX = null,
+      let playerId = localStorage.getItem("player_id");
+      let state = null;
+      let mouseX = null,
         mouseY = null;
-      function reset() {
-        generation++;
-        humanPlayer = -humanPlayer;
-        board = Array.from({ length: 6 }, () => Array(7).fill(0));
-        over = false;
-        thinking = false;
-        lastMove = null;
-        winCells = null;
-        document.getElementById("color").style.background =
-          humanPlayer === 1 ? "#ff1744" : "#2979ff";
-        setClass("your-turn");
+
+      async function postJson(path, body) {
+        const r = await fetch(path, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(body),
+        });
+        return r.json();
+      }
+
+      async function getJson(path) {
+        return (await fetch(path)).json();
+      }
+
+      async function refresh() {
+        if (!playerId) return;
+        try {
+          state = await getJson(
+            `/state?player_id=${encodeURIComponent(playerId)}`,
+          );
+          render();
+        } catch (_) {}
+      }
+
+      async function connectAndJoin() {
+        const c = await postJson("/connect", { player_id: playerId });
+        playerId = c.player_id;
+        localStorage.setItem("player_id", playerId);
+        state = await postJson("/join", { player_id: playerId });
         render();
-        if (humanPlayer === -1) engineMove();
       }
-      function setClass(cls) {
-        document.getElementById("board").className = cls || "";
+
+      async function restart() {
+        if (!playerId) {
+          await connectAndJoin();
+          return;
+        }
+        state = await postJson("/restart", { player_id: playerId });
+        render();
       }
+
+      async function play(col) {
+        if (
+          !state ||
+          state.status !== "matched" ||
+          state.over ||
+          state.turn !== state.side
+        )
+          return;
+        if (state.board[0][col] !== 0) return;
+        try {
+          state = await postJson("/play", { player_id: playerId, col });
+          render();
+        } catch (_) {}
+      }
+
       function render() {
+        const myTurn =
+          state &&
+          state.status === "matched" &&
+          !state.over &&
+          state.turn === state.side;
+        setClass(myTurn ? "your-turn" : "");
+        document.getElementById("color").style.background =
+          state && state.side === 1
+            ? "#ff1744"
+            : state && state.side === -1
+              ? "#2979ff"
+              : "#333";
+
         const el = document.getElementById("board");
-        const cls = el.className;
+        const board =
+          state && state.board
+            ? state.board
+            : Array.from({ length: 6 }, () => Array(7).fill(0));
+        const winCells = state && state.win_cells;
+        const lastMove = state && state.last_move;
         el.innerHTML = "";
-        el.className = cls;
         for (let r = 0; r < 6; r++)
           for (let c = 0; c < 7; c++) {
             const d = document.createElement("div");
@@ -156,45 +206,22 @@
           el
             .querySelectorAll(".cell.hover")
             .forEach((c) => c.classList.remove("hover"));
+        refreshHover();
       }
-      function place(b, col, pl) {
-        for (let r = 5; r >= 0; r--)
-          if (b[r][col] === 0) {
-            b[r][col] = pl;
-            return r;
-          }
-        return -1;
-      }
-      function findWin(b, pl) {
-        const dirs = [
-          [0, 1],
-          [1, 0],
-          [1, 1],
-          [1, -1],
-        ];
-        for (let r = 0; r < 6; r++)
-          for (let c = 0; c < 7; c++) {
-            if (b[r][c] !== pl) continue;
-            for (const [dr, dc] of dirs) {
-              const cells = [[r, c]];
-              for (let k = 1; k < 4; k++) {
-                const nr = r + dr * k,
-                  nc = c + dc * k;
-                if (nr < 0 || nr >= 6 || nc < 0 || nc >= 7 || b[nr][nc] !== pl)
-                  break;
-                cells.push([nr, nc]);
-              }
-              if (cells.length === 4) return cells;
-            }
-          }
-        return null;
-      }
+
       function refreshHover() {
         const el = document.getElementById("board");
         el.querySelectorAll(".cell.hover").forEach((c) =>
           c.classList.remove("hover"),
         );
-        if (over || thinking || mouseX === null) return;
+        if (
+          !state ||
+          state.status !== "matched" ||
+          state.over ||
+          state.turn !== state.side ||
+          mouseX === null
+        )
+          return;
         const first = el.children[0].getBoundingClientRect();
         const last = el.children[6].getBoundingClientRect();
         const col = Math.floor(
@@ -202,79 +229,20 @@
         );
         if (col < 0 || col > 6) return;
         for (let row = 5; row >= 0; row--) {
-          if (board[row][col] === 0) {
+          if (state.board[row][col] === 0) {
             el.children[row * 7 + col].classList.add("hover");
             break;
           }
         }
       }
-      async function engineMove() {
-        const gen = generation;
-        thinking = true;
-        setClass("");
-        document.getElementById("color").style.background =
-          humanPlayer === 1 ? "#2979ff" : "#ff1744";
-        try {
-          const res = await fetch(API + "/move", {
-            method: "POST",
-            headers: { "Content-Type": "application/json" },
-            body: JSON.stringify({ board, player: -humanPlayer }),
-          });
-          const data = await res.json();
-          if (generation !== gen) return;
-          board = data.board;
-          thinking = false;
-          document.getElementById("color").style.background =
-            humanPlayer === 1 ? "#ff1744" : "#2979ff";
-          lastMove = null;
-          for (let r = 0; r < 6; r++)
-            if (board[r][data.column] !== 0) {
-              lastMove = [r, data.column];
-              break;
-            }
-          winCells = findWin(board, -humanPlayer);
-          render();
-          if (winCells) {
-            setClass("");
-            over = true;
-            return;
-          }
-          if (board[0].every((c) => c !== 0)) {
-            setClass("");
-            over = true;
-            return;
-          }
-          setClass("your-turn");
-          refreshHover();
-        } catch {
-          if (generation !== gen) return;
-          thinking = false;
-          document.getElementById("color").style.background =
-            humanPlayer === 1 ? "#ff1744" : "#2979ff";
-          const engineHasMoved = board.flat().some((x) => x === -humanPlayer);
-          if (engineHasMoved) setClass("your-turn");
-          refreshHover();
-        }
+
+      function setClass(cls) {
+        document.getElementById("board").className = cls || "";
       }
-      async function play(col) {
-        if (over || thinking || board[0][col] !== 0) return;
-        if (humanPlayer === -1 && !board.flat().some((x) => x === 1)) return;
-        lastMove = [place(board, col, humanPlayer), col];
-        winCells = findWin(board, humanPlayer);
-        render();
-        if (winCells) {
-          setClass("");
-          over = true;
-          return;
-        }
-        if (board[0].every((c) => c !== 0)) {
-          setClass("");
-          over = true;
-          return;
-        }
-        await engineMove();
-      }
-      reset();
+
+      render();
+      connectAndJoin();
+      setInterval(refresh, 1000);
     </script>
   </body>
 </html>

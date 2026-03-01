@@ -4,16 +4,18 @@
 
 A from-scratch AlphaZero implementation for Connect 4, written in Rust with zero external dependencies. It contains two things: a training pipeline and an engine. The training pipeline runs HOGWILD! parallel self-play to train a CNN via policy and value gradients. The engine reads a board position from stdin and outputs the best column.
 
-There is no UI in this directory. Any interface lives elsewhere and communicates with the engine via its stdin/stdout protocol.
-
 ## Files
 
-- `src/ai.rs` - all AI logic: CNN definition, forward/backward pass, MCTS, self-play game loop, replay buffer, shared network wrapper, save/load
-- `src/main.rs` - CLI entry point: training mode and engine mode
-- `out/net.bin` - trained weights (binary, created by training)
-- `out/log.csv` - training log with columns: ploss, vloss
-- `plot.py` - plots the training log
+- `src/main.rs` - everything: CNN definition, forward/backward pass, MCTS, self-play game loop, replay buffer, shared network wrapper, save/load, CLI entry point
+- `tests/cli.rs` - integration tests: spawn the binary, check exit code and output
+- `web/index.html` - browser UI
+- `web/server.py` - stdlib HTTP server; manages player sessions, matchmaking queue, and game state; server-agnostic (no concept of human vs AI)
+- `web/ai_client.py` - bot player; joins the queue like any other player and calls the engine for moves
 - `Cargo.toml` - no external dependencies
+
+Training writes to `out/` (created automatically):
+- `out/net.bin` - trained weights (binary)
+- `out/log.csv` - training log with columns: ploss, vloss
 
 ## Commands
 
@@ -23,7 +25,7 @@ Build:
 cargo build --release
 ```
 
-Test (65 tests):
+Test (68 unit + 3 integration, 100% coverage on src/main.rs):
 
 ```
 cargo test
@@ -41,6 +43,13 @@ Run engine (reads from stdin, writes to stdout):
 ```
 ./target/release/alphazero
 ./target/release/alphazero --sims 4096
+```
+
+Run UI (two terminals):
+
+```
+python web/server.py
+python web/ai_client.py
 ```
 
 ## Engine protocol
@@ -64,7 +73,9 @@ Example input for an empty board, player 1 to move:
 
 `--sims N` controls the number of MCTS simulations per move (affects engine mode only, not training). Higher = stronger but slower. Default: 2^12 = 4096.
 
-The API always uses 2^14 sims.
+The AI client uses 2^14 sims by default. Env vars: `SERVER`, `ENGINE`, `SIMS`, `POLL_SECS`.
+
+If `out/net.bin` does not exist the engine falls back to a randomly-initialized network.
 
 ## Training details
 
@@ -92,7 +103,7 @@ All weights stored as f64. No batch norm, no residual connections.
 
 ## Constants
 
-All defined at the top of `src/ai.rs`.
+All defined at the top of `src/main.rs`.
 
 | constant       | value     | meaning                                      |
 | -------------- | --------- | -------------------------------------------- |
